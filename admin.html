@@ -953,6 +953,10 @@
         <div id="sec-captain-queue" class="section-card admin-feature-sec" style="border-top: 4px solid var(--accent-gold);">
             <div class="section-title"><span><i class="fa-solid fa-clock-rotate-left"></i> Captain Score Submission Approval Queue</span><span id="queueBadge" style="font-size:14px;color:var(--accent-gold);">0 Squad Submissions Pending</span></div>
             <p style="color:var(--text-muted);margin:-8px 0 18px 0;">Each captain submission appears as one complete squad. Admin can change any player from the registered-player database, edit GF/GA/POTM and community results, then approve the entire squad with one click.</p>
+            <div class="batch-action-bar" style="margin-bottom:16px">
+                <button id="captainHistoryButton" class="btn-action btn-gold" onclick="toggleCaptainHistory()"><i class="fa-solid fa-clock-rotate-left"></i> History</button>
+            </div>
+            <div id="captainHistoryContainer" hidden></div>
             <div id="captainQueueContainer"></div>
         </div>
 
@@ -1974,10 +1978,13 @@
                 const req = pendingDoc.data(), original = Array.isArray(req.playerResults) ? req.playerResults : []; if (!original.length) throw new Error('This submission contains no players.');
                 const edited = original.map((p, i) => { const id = document.getElementById(`batch-player-${reqId}-${i}`)?.value || '', gf = Number(document.getElementById(`batch-gf-${reqId}-${i}`)?.value) || 0, ga = Number(document.getElementById(`batch-ga-${reqId}-${i}`)?.value) || 0, motm = (document.getElementById(`batch-motm-${reqId}-${i}`)?.value || 'no') === 'yes'; if (!id) throw new Error(`Player #${i + 1} must be selected.`); return { playerId: id, gf, ga, awardMotm: motm } });
                 const community = (req.community || 'cobeg').toLowerCase(), type = (req.matchType || 'official').toLowerCase(), win = Number(document.getElementById(`batch-win-${reqId}`)?.value) || 0, draw = Number(document.getElementById(`batch-draw-${reqId}`)?.value) || 0, loss = Number(document.getElementById(`batch-loss-${reqId}`)?.value) || 0, auto = Number(document.getElementById(`batch-auto-${reqId}`)?.value) || 0;
+                if (![...edited.flatMap(x => [x.gf, x.ga]), win, draw, loss, auto].every(n => Number.isSafeInteger(n) && n >= 0)) throw new Error('Scores must be non-negative integers.');
+                const historyRef = db.collection('captain_score_history').doc(reqId);
                 const refs = [...new Map(edited.map(x => { const r = db.collection('users').doc(x.playerId); return [r.path, r] })).values()];
                 const commRef = db.collection('communities').doc(community);
                 await db.runTransaction(async tx => {
                     if (!(await tx.get(pendingRef)).exists) throw new Error('This squad was already approved or removed.');
+                    if ((await tx.get(historyRef)).exists) throw new Error('Submission already recorded in history.');
                     const docs = []; for (const r of refs) docs.push(await tx.get(r));
                     const users = new Map(docs.map(d => [d.id, d]));
                     edited.forEach(x => { if (!users.get(x.playerId)?.exists) throw new Error('Player profile not found: ' + x.playerId) });
@@ -1987,12 +1994,102 @@
                     const updates = new Map(); edited.forEach(x => { const p = users.get(x.playerId).data(), w = x.gf > x.ga ? 1 : 0, d = x.gf === x.ga ? 1 : 0, l = x.gf < x.ga ? 1 : 0, cur = updates.get(x.playerId) || { official: p.official || init(), domestic: p.domestic || init(), potm: p.potm || init(), communities: { ...(p.communities || {}) } }; if (type === 'domestic') cur.domestic = add(cur.domestic, w, d, l, x.gf, x.ga, x.awardMotm); else { cur.official = add(cur.official, w, d, l, x.gf, x.ga, x.awardMotm); cur.potm = add(cur.potm, w, d, l, x.gf, x.ga, x.awardMotm) }; const cs = cur.communities[community] || { mp: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, pts: 0, winRate: '0.0' }; cs.mp = (+cs.mp || 0) + 1; cs.w = (+cs.w || 0) + w; cs.d = (+cs.d || 0) + d; cs.l = (+cs.l || 0) + l; cs.gf = (+cs.gf || 0) + x.gf; cs.ga = (+cs.ga || 0) + x.ga; cs.pts = cs.w * 3 + cs.d; cs.winRate = cs.mp ? ((cs.w / cs.mp) * 100).toFixed(1) : '0.0'; cur.communities[community] = cs; updates.set(x.playerId, cur) });
                     updates.forEach((v, id) => tx.update(db.collection('users').doc(id), v));
                     if (type !== 'domestic' && (win + draw + loss + auto > 0)) { const e = commDoc?.exists ? commDoc.data() : { mp: 0, w: 0, d: 0, l: 0, auto: 0, pts: 0, winRate: '0.0' }, g = { ...e, w: (+e.w || 0) + win, d: (+e.d || 0) + draw, l: (+e.l || 0) + loss, auto: (+e.auto || 0) + auto, mp: (+e.mp || 0) + win + draw + loss + auto, pts: (+e.pts || 0) + win * 3 + draw }; g.winRate = g.mp ? (((g.w + g.auto) / g.mp) * 100).toFixed(1) : '0.0'; tx.set(commRef, g, { merge: true }); }
+                    tx.set(historyRef, { status: 'approved', community, matchType: type, win, draw, loss, auto,
+                        captainName: req.captainName || 'Team Captain', squadFormat: req.squadFormat || edited.length + ' Man Squad',
+                        submittedAt: req.createdAt || null, approvedAt: firebase.firestore.FieldValue.serverTimestamp(),
+                        approvedBy: auth.currentUser?.uid || '', playerResults: edited.map(x => ({ ...x, name: users.get(x.playerId).data().name || x.playerId })) });
                     tx.delete(pendingRef);
                 });
                 alert(`Squad approved successfully! ${edited.length} player(s) synced to ranking and profiles.`);
             } catch (err) { console.error('Error approving squad:', err); alert('Failed to approve squad: ' + err.message) }
         }
-        async function rejectCaptainSquad(reqId) { if (!confirm('Reject this complete squad submission?')) return; try { await db.collection('pending_squad_submissions').doc(reqId).delete(); alert('Squad submission rejected.') } catch (err) { console.error(err); alert('Failed to reject squad: ' + err.message) } }
+        async function rejectCaptainSquad(reqId) {
+            if (!confirm('Reject this complete squad submission?')) return;
+            try {
+                const ref = db.collection('pending_squad_submissions').doc(reqId), history = db.collection('captain_score_history').doc(reqId);
+                await db.runTransaction(async tx => {
+                    const doc = await tx.get(ref), old = await tx.get(history);
+                    if (!doc.exists || old.exists) throw new Error('Submission already processed.');
+                    const r = doc.data();
+                    tx.set(history, { ...r, submittedAt: r.createdAt || null, status: 'rejected', approvedAt: firebase.firestore.FieldValue.serverTimestamp() });
+                    tx.delete(ref);
+                });
+                alert('Squad submission rejected.');
+            } catch (err) { alert('Failed to reject squad: ' + err.message); }
+        }
+
+        let stopCaptainHistory = null;
+        function toggleCaptainHistory() {
+            const box = document.getElementById('captainHistoryContainer'), queue = document.getElementById('captainQueueContainer');
+            box.hidden = !box.hidden; queue.hidden = !box.hidden;
+            document.getElementById('captainHistoryButton').textContent = box.hidden ? 'History' : 'Back to Approval Queue';
+            if (stopCaptainHistory) { stopCaptainHistory(); stopCaptainHistory = null; }
+            if (box.hidden) return;
+            box.textContent = 'Loading submission history...';
+            stopCaptainHistory = db.collection('captain_score_history').onSnapshot(snapshot => {
+                box.innerHTML = '';
+                const records = snapshot.docs.sort((a,b) => (b.data().approvedAt?.seconds || 0) - (a.data().approvedAt?.seconds || 0));
+                if (!records.length) box.textContent = 'No recorded submissions yet.';
+                records.forEach(doc => {
+                    const r = doc.data(), card = document.createElement('div'); card.className = 'captain-batch-card';
+                    const date = t => t?.toDate ? t.toDate().toLocaleString() : '—';
+                    card.innerHTML = `<div class="captain-batch-header"><div><strong style="color:var(--accent-gold)">${escapeHtml((r.community || '').toUpperCase())} — ${escapeHtml(r.squadFormat || '')}</strong><div class="captain-batch-meta">Captain: ${escapeHtml(r.captainName || '')} | ${escapeHtml(r.matchType || '')} | Submitted: ${escapeHtml(date(r.submittedAt))} | Processed: ${escapeHtml(date(r.approvedAt))}</div></div><strong>${escapeHtml(r.status.toUpperCase())}</strong></div>
+                    <div class="table-responsive"><table class="admin-table"><thead><tr><th>Player</th><th>GF</th><th>GA</th><th>Result</th><th>POTM</th></tr></thead><tbody>${(r.playerResults || []).map(x => `<tr><td>${escapeHtml(x.name || x.playerName || cachedPlayers.find(p => p.uid === x.playerId)?.name || x.playerId)}</td><td>${escapeHtml(x.gf)}</td><td>${escapeHtml(x.ga)}</td><td>${+x.gf > +x.ga ? 'WIN' : +x.gf === +x.ga ? 'DRAW' : 'LOSS'}</td><td>${x.awardMotm ? 'Yes' : 'No'}</td></tr>`).join('')}</tbody></table></div>
+                    <p style="margin-top:12px">Community: W ${escapeHtml(r.win || 0)} | D ${escapeHtml(r.draw || 0)} | L ${escapeHtml(r.loss || 0)} | Auto ${escapeHtml(r.auto || 0)}</p>`;
+                    if (r.status === 'approved') { const btn = document.createElement('button'); btn.className = 'btn-danger'; btn.style.marginTop = '12px'; btn.textContent = 'Undo Entire Squad'; btn.onclick = () => undoCaptainSquad(doc.id, btn); card.appendChild(btn); }
+                    if (r.status === 'undone') { const note = document.createElement('p'); note.textContent = 'Undone: ' + date(r.undoneAt); card.appendChild(note); }
+                    box.appendChild(card);
+                });
+            }, err => { box.textContent = 'History unavailable: ' + err.message; });
+        }
+
+        function subtractSquadStats(current, delta, communityGlobal = false) {
+            if (!current) throw new Error('Stats missing or reset. Undo cancelled.');
+            const out = { ...current };
+            for (const [key, amount] of Object.entries(delta)) {
+                const value = Number(out[key] || 0) - amount;
+                if (!Number.isSafeInteger(value) || value < 0) throw new Error('Stats changed or reset; cannot safely undo ' + key);
+                out[key] = value;
+            }
+            if (!communityGlobal && ('gf' in out) && ('gd' in out)) out.gd = out.gf - out.ga;
+            out.winRate = out.mp ? (((out.w + (communityGlobal ? Number(out.auto || 0) : 0)) / out.mp) * 100).toFixed(1) : '0.0';
+            return out;
+        }
+        async function undoCaptainSquad(id, button) {
+            if (!confirm('Undo this entire squad from rankings, community totals and player profiles?')) return;
+            button.disabled = true;
+            try {
+                const history = db.collection('captain_score_history').doc(id);
+                await db.runTransaction(async tx => {
+                    const snap = await tx.get(history), r = snap.data();
+                    if (!snap.exists || r.status !== 'approved') throw new Error('Submission already undone or unavailable.');
+                    const deltas = new Map();
+                    for (const x of r.playerResults) {
+                        const d = deltas.get(x.playerId) || { mp:0,w:0,d:0,l:0,gf:0,ga:0,pts:0,motm:0 };
+                        d.mp++; d.gf += x.gf; d.ga += x.ga; d.motm += x.awardMotm ? 1 : 0;
+                        if (x.gf > x.ga) { d.w++; d.pts += 3; } else if (x.gf === x.ga) { d.d++; d.pts++; } else d.l++;
+                        deltas.set(x.playerId,d);
+                    }
+                    const docs = []; for (const uid of deltas.keys()) docs.push(await tx.get(db.collection('users').doc(uid)));
+                    const globalDelta = { mp:r.win+r.draw+r.loss+r.auto,w:r.win,d:r.draw,l:r.loss,auto:r.auto,pts:r.win*3+r.draw };
+                    const globalRef = db.collection('communities').doc(r.community);
+                    const globalDoc = r.matchType !== 'domestic' && globalDelta.mp > 0 ? await tx.get(globalRef) : null;
+                    for (const doc of docs) {
+                        if (!doc.exists) throw new Error('Player profile missing: ' + doc.id);
+                        const p = doc.data(), d = deltas.get(doc.id), {motm, ...cd} = d;
+                        const communities = {...(p.communities || {})};
+                        communities[r.community] = subtractSquadStats(communities[r.community], cd);
+                        const update = { communities };
+                        for (const key of r.matchType === 'domestic' ? ['domestic'] : ['official','potm']) update[key] = subtractSquadStats(p[key], d);
+                        tx.update(doc.ref, update);
+                    }
+                    if (globalDoc) tx.update(globalRef, subtractSquadStats(globalDoc.data(), globalDelta, true));
+                    tx.update(history, {status:'undone', undoneAt:firebase.firestore.FieldValue.serverTimestamp(), undoneBy:auth.currentUser?.uid || ''});
+                });
+                alert('Squad successfully undone from all affected stats.');
+            } catch (err) { alert('Undo failed: ' + err.message); } finally { button.disabled = false; }
+        }
+
 
         document.getElementById('singlePlayerScoreForm').addEventListener('submit', async function (e) {
             e.preventDefault();
