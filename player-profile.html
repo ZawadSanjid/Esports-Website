@@ -745,7 +745,7 @@
 
     <div class="dashboard-container">
        <div id="profileFreezeNotice" class="profile-freeze-notice">
-            <i class="fa-solid fa-lock"></i> PLAYER PROFILE EDITING IS TEMPORARILY LOCKED — 7:00 PM TO 1:30 AM (BD TIME)
+            <i class="fa-solid fa-lock"></i> PLAYER PROFILE EDITING IS TEMPORARILY LOCKED — 7:00 PM TO 8:00 AM (BD TIME)
         </div>
 
         <div class="player-hero-card">
@@ -1020,7 +1020,7 @@
         function isBangladeshProfileFreezeTime() {
             const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Dhaka' }));
             const minutes = now.getHours() * 60 + now.getMinutes();
-            return minutes >= (19 * 60) || minutes < (1 * 60 + 30);
+            return minutes >= (19 * 60) || minutes < (8 * 60);
             //return false;
         }
 
@@ -1031,7 +1031,7 @@
             if (btn) {
                 btn.disabled = locked;
                 btn.classList.toggle('profile-edit-locked', locked);
-                btn.title = locked ? 'Profile editing is locked from 7:00 PM to 1:30 AM Bangladesh time.' : 'Edit profile';
+                btn.title = locked ? 'Profile editing is locked from 7:00 PM to 8:00 AM Bangladesh time.' : 'Edit profile';
             }
             if (notice) notice.style.display = locked ? 'block' : 'none';
             const saveBtn = document.getElementById('saveBtn');
